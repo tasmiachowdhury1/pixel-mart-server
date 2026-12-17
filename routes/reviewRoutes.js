@@ -4,7 +4,7 @@ import { getDB } from "../config.js";
 
 const router = express.Router();
 
-// GET: Featured Customer Reviews
+// Get previously submitted customer reviews
 router.get("/featured", async (req, res) => {
     try {
         const db = getDB();
@@ -15,7 +15,6 @@ router.get("/featured", async (req, res) => {
                     $match: {
                         rating: { $gte: 1, $lte: 5 },
                         comment: {
-                            $exists: true,
                             $type: "string",
                             $ne: "",
                         },
