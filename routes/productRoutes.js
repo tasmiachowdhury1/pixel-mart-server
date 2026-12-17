@@ -1,0 +1,127 @@
+
+import express from "express";
+import { getCollections } from "../collections.js";
+
+const router = express.Router();
+
+// Get approved products with search, filters, sorting and pagination
+router.get("/", async (req, res) => {
+    try {
+        const { productsCollection } = getCollections();
+
+        const {
+            search,
+            category,
+            minPrice,
+            maxPrice,
+            rating,
+            fileType,
+            sort = "newest",
+            page = 1,
+            limit = 12,
+        } = req.query;
+
+        // Pagination validation
+        const currentPage = Math.max(1, Number(page) || 1);
+        const pageSize = Math.min(50, Math.max(1, Number(limit) || 12));
+        const skip = (currentPage - 1) * pageSize;
+
+        // Only approved products are publicly visible
+        const filter = {
+            status: "approved",
+        };
+
+        // Search by product name, description or tags
+        if (search) {
+            const keyword = String(search).trim();
+
+            if (keyword) {
+                const searchRegex = new RegExp(
+                    keyword.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"),
+                    "i"
+                );
+
+                filter.$or = [
+                    { name: searchRegex },
+                    { description: searchRegex },
+                    { shortDescription: searchRegex },
+                    { tags: searchRegex },
+                ];
+            }
+        }
+
+        // Filter by category
+        if (category) {
+            filter.category = String(category);
+        }
+
+        // Filter by price range
+        if (minPrice !== undefined || maxPrice !== undefined) {
+            filter.price = {};
+
+            if (minPrice !== undefined && Number.isFinite(Number(minPrice))) {
+                filter.price.$gte = Number(minPrice);
+            }
+
+            if (maxPrice !== undefined && Number.isFinite(Number(maxPrice))) {
+                filter.price.$lte = Number(maxPrice);
+            }
+        }
+
+        // Filter by minimum rating
+        if (rating !== undefined && Number.isFinite(Number(rating))) {
+            filter.averageRating = {
+                $gte: Number(rating),
+            };
+        }
+
+        // Filter by file type
+        if (fileType) {
+            filter.fileType = String(fileType);
+        }
+
+        // Sorting options
+        const sortOptions = {
+            "price-low": { price: 1 },
+            "price-high": { price: -1 },
+            newest: { createdAt: -1 },
+            "best-selling": { totalSales: -1 },
+        };
+
+        const sortBy = sortOptions[sort] || sortOptions.newest;
+
+        // Fetch products and total count
+        const [products, totalProducts] = await Promise.all([
+            productsCollection
+                .find(filter)
+                .sort(sortBy)
+                .skip(skip)
+                .limit(pageSize)
+                .toArray(),
+
+            productsCollection.countDocuments(filter),
+        ]);
+
+        const totalPages = Math.ceil(totalProducts / pageSize);
+
+        res.status(200).json({
+            success: true,
+            products,
+            pagination: {
+                totalProducts,
+                currentPage,
+                totalPages,
+                pageSize,
+            },
+        });
+    } catch (error) {
+        console.error("Failed to fetch products:", error);
+
+        res.status(500).json({
+            success: false,
+            message: "Failed to fetch products",
+        });
+    }
+});
+
+export default router;
