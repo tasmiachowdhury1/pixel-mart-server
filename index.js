@@ -3,24 +3,32 @@ import express from "express";
 import cors from "cors";
 import dotenv from "dotenv";
 import { connectDB } from "./config.js";
+import categoryRoutes from "./routes/categoryRoutes.js";
 
 dotenv.config();
 
 const app = express();
 
-app.use(cors({
-    origin: process.env.CLIENT_URL,
-    credentials: true,
-}));
+app.use(
+    cors({
+        origin: process.env.CLIENT_URL,
+        credentials: true,
+    })
+);
 
 app.use(express.json());
 
-const PORT = process.env.PORT || 5000;
+// API Routes
+app.use("/api/categories", categoryRoutes);
 
+// Server status
 app.get("/", (req, res) => {
     res.send("PixelMart Server is Running!");
 });
 
+const PORT = process.env.PORT || 5000;
+
+// Start server and connect MongoDB
 const startServer = async () => {
     try {
         await connectDB();
