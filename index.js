@@ -6,11 +6,12 @@ import { connectDB } from "./config.js";
 
 import categoryRoutes from "./routes/categoryRoutes.js";
 import productRoutes from "./routes/productRoutes.js";
+import creatorRoutes from "./routes/creatorRoutes.js";
 
 dotenv.config();
 
 const app = express();
-
+app.use("/api/creators", creatorRoutes);
 app.use(
     cors({
         origin: process.env.CLIENT_URL,
