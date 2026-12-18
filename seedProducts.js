@@ -236,9 +236,9 @@ const products = [
         shortDescription: "A complete branding bundle for creative businesses.",
         description: "Logo, typography, and branding assets for building a consistent brand identity.",
         category: "Graphics & Illustrations",
-        thumbnail: "https://images.unsplash.com/photo-1634942536790-2539db3c1be4",
+        thumbnail: "https://images.unsplash.com/photo-1558655146-9f40138edfeb?auto=format&fit=crop&w=1200&q=85",
         previewImages: [
-            "https://images.unsplash.com/photo-1634942536790-2539db3c1be4",
+            "https://images.unsplash.com/photo-1558655146-9f40138edfeb?auto=format&fit=crop&w=1200&q=85",
             "https://images.unsplash.com/photo-1506794778202-cad84cf45f1d",
         ],
         fileKey: "demo/brand-identity.zip",
@@ -259,19 +259,12 @@ const seedProducts = async () => {
         const database = client.db("pixelmart");
         const productsCollection = database.collection("products");
 
-        const sellerId = "sample-seller-001";
-        const sellerName = "Pixel Creator";
-        const sellerImage = "https://i.pravatar.cc/150?img=12";
-
         for (const product of products) {
             await productsCollection.updateOne(
                 { slug: product.slug },
                 {
                     $set: {
                         ...product,
-                        sellerId,
-                        sellerName,
-                        sellerImage,
                         status: "approved",
                         isDemo: true,
                         updatedAt: new Date(),

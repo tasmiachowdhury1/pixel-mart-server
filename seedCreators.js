@@ -12,35 +12,49 @@ const creators = [
         products: [
             "minimal-portfolio-template",
             "modern-dashboard-ui-kit",
-            "ecommerce-source-code",
         ],
     },
     {
         sellerId: "sample-seller-002",
-        sellerName: "Creative Studio",
+        sellerName: "Sarah Ahmed",
         sellerImage: "https://i.pravatar.cc/150?img=47",
         products: [
+            "ecommerce-source-code",
             "social-media-templates",
+        ],
+    },
+    {
+        sellerId: "sample-seller-003",
+        sellerName: "Nowrin Chowdhury",
+        sellerImage: "https://i.pravatar.cc/150?img=32",
+        products: [
             "business-presentation-slides",
             "modern-ebook-template",
         ],
     },
     {
-        sellerId: "sample-seller-003",
-        sellerName: "Design Master",
-        sellerImage: "https://i.pravatar.cc/150?img=32",
+        sellerId: "sample-seller-004",
+        sellerName: "Tabbassum Rahman Minha",
+        sellerImage: "https://i.pravatar.cc/150?img=49",
         products: [
             "developer-portfolio-ui",
             "lightroom-presets",
-            "restaurant-website-template",
         ],
     },
     {
-        sellerId: "sample-seller-004",
-        sellerName: "Digital Expert",
-        sellerImage: "https://i.pravatar.cc/150?img=49",
+        sellerId: "sample-seller-005",
+        sellerName: "Fahim Rahman",
+        sellerImage: "https://i.pravatar.cc/150?img=68",
         products: [
+            "restaurant-website-template",
             "javascript-learning-notes",
+        ],
+    },
+    {
+        sellerId: "sample-seller-006",
+        sellerName: "Ayesha Rahman",
+        sellerImage: "https://i.pravatar.cc/150?img=44",
+        products: [
             "mobile-app-ui-kit",
             "brand-identity-bundle",
         ],

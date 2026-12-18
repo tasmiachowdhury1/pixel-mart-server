@@ -1,5 +1,6 @@
 
 import express from "express";
+import { ObjectId } from "mongodb";
 import { getCollections } from "../collections.js";
 
 const router = express.Router();
@@ -120,6 +121,45 @@ router.get("/", async (req, res) => {
         res.status(500).json({
             success: false,
             message: "Failed to fetch products",
+        });
+    }
+});
+
+// Get a single approved product by ID
+router.get("/:id", async (req, res) => {
+    try {
+        const { productsCollection } = getCollections();
+        const { id } = req.params;
+
+        if (!ObjectId.isValid(id)) {
+            return res.status(400).json({
+                success: false,
+                message: "Invalid product ID",
+            });
+        }
+
+        const product = await productsCollection.findOne({
+            _id: new ObjectId(id),
+            status: "approved",
+        });
+
+        if (!product) {
+            return res.status(404).json({
+                success: false,
+                message: "Product not found",
+            });
+        }
+
+        res.status(200).json({
+            success: true,
+            product,
+        });
+    } catch (error) {
+        console.error("Failed to fetch product:", error);
+
+        res.status(500).json({
+            success: false,
+            message: "Failed to fetch product",
         });
     }
 });
