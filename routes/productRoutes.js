@@ -19,7 +19,7 @@ router.get("/", async (req, res) => {
             fileType,
             sort = "newest",
             page = 1,
-            limit = 12,
+            limit = 23,
         } = req.query;
 
         // Pagination validation

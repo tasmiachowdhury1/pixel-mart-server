@@ -1,4 +1,3 @@
-
 import dotenv from "dotenv";
 import { connectDB } from "./config.js";
 import { getCollections } from "./collections.js";
@@ -14,10 +13,10 @@ const seedReviews = async () => {
             reviewsCollection,
         } = getCollections();
 
-        // Get approved products
+        // Get 12 approved products
         const products = await productsCollection
             .find({ status: "approved" })
-            .limit(4)
+            .limit(12)
             .toArray();
 
         if (products.length === 0) {
@@ -25,6 +24,7 @@ const seedReviews = async () => {
             return;
         }
 
+        // Sample reviewers
         const sampleReviews = [
             {
                 reviewerName: "Sarah Ahmed",
@@ -54,49 +54,55 @@ const seedReviews = async () => {
                 comment:
                     "Great value for money. The product was well organized and delivered exactly what it promised.",
             },
+            {
+                reviewerName: "Ayesha Rahman",
+                reviewerImage: "https://i.pravatar.cc/150?img=45",
+                rating: 5,
+                comment:
+                    "Beautifully designed and very easy to customize. I would definitely recommend it!",
+            },
+            {
+                reviewerName: "Mehedi Hasan",
+                reviewerImage: "https://i.pravatar.cc/150?img=11",
+                rating: 4,
+                comment:
+                    "A helpful resource with excellent quality. It made my work much easier.",
+            },
         ];
 
-        // Create reviews for the approved products
-        const reviews = products.map((product, index) => ({
-            productId: product._id,
-            reviewerName: sampleReviews[index].reviewerName,
-            reviewerImage: sampleReviews[index].reviewerImage,
-            rating: sampleReviews[index].rating,
-            comment: sampleReviews[index].comment,
-            createdAt: new Date(),
-        }));
+        const reviews = [];
 
-        // Prevent duplicate seeded reviews
-        const existingReviews = await reviewsCollection
-            .find({
-                productId: { $in: products.map((product) => product._id) },
-                reviewerName: {
-                    $in: sampleReviews.map((review) => review.reviewerName),
-                },
-            })
-            .toArray();
+        // Create 3 reviews for each product
+        products.forEach((product, index) => {
+            for (let i = 0; i < 3; i++) {
+                const reviewer =
+                    sampleReviews[(index * 3 + i) % sampleReviews.length];
 
-        const existingKeys = new Set(
-            existingReviews.map(
-                (review) => `${review.productId}_${review.reviewerName}`
-            )
+                reviews.push({
+                    productId: product._id,
+                    reviewerName: reviewer.reviewerName,
+                    reviewerImage: reviewer.reviewerImage,
+                    rating: reviewer.rating,
+                    comment: reviewer.comment,
+                    createdAt: new Date(
+                        Date.now() - (index * 3 + i) * 86400000
+                    ),
+                    isDemo: true,
+                });
+            }
+        });
+
+        // Remove only previously seeded demo reviews
+        await reviewsCollection.deleteMany({
+            isDemo: true,
+        });
+
+        // Insert new demo reviews
+        await reviewsCollection.insertMany(reviews);
+
+        console.log(
+            `${reviews.length} demo reviews inserted for ${products.length} products!`
         );
-
-        const newReviews = reviews.filter(
-            (review) =>
-                !existingKeys.has(
-                    `${review.productId}_${review.reviewerName}`
-                )
-        );
-
-        if (newReviews.length === 0) {
-            console.log("Seed reviews already exist.");
-            return;
-        }
-
-        await reviewsCollection.insertMany(newReviews);
-
-        console.log(`${newReviews.length} sample reviews inserted!`);
 
     } catch (error) {
         console.error("Review seeding failed:", error);
