@@ -1,15 +1,14 @@
-
 import express from "express";
 import cors from "cors";
 import dotenv from "dotenv";
 import { connectDB } from "./config.js";
-import { getCollections } from "./collections.js";
 
 import categoryRoutes from "./routes/categoryRoutes.js";
 import productRoutes from "./routes/productRoutes.js";
 import creatorRoutes from "./routes/creatorRoutes.js";
 import reviewRoutes from "./routes/reviewRoutes.js";
 import orderRoutes from "./routes/orderRoutes.js";
+import stripeWebhookRoutes from "./routes/stripeWebhookRoutes.js";
 
 dotenv.config();
 
@@ -23,6 +22,10 @@ app.use(
     })
 );
 
+// Stripe webhook MUST come before express.json()
+app.use("/api/stripe", stripeWebhookRoutes);
+
+// Parse JSON requests
 app.use(express.json());
 
 // API Routes
