@@ -287,6 +287,103 @@ router.get("/my-reviews", authMiddleware, async (req, res) => {
     }
 });
 
+// Get reviews for the logged-in seller's products
+router.get("/seller-reviews", authMiddleware, async (req, res) => {
+    try {
+        const {
+            usersCollection,
+            reviewsCollection,
+        } = getCollections();
+
+        const sellerId = String(req.user.id);
+
+        // Verify seller role from the database
+        const seller = await usersCollection.findOne({
+            email: req.user.email,
+        });
+
+        if (!seller || seller.role !== "seller") {
+            return res.status(403).json({
+                success: false,
+                message: "Only sellers can access their product reviews.",
+            });
+        }
+
+        const reviews = await reviewsCollection.aggregate([
+            {
+                $addFields: {
+                    productObjectId: {
+                        $convert: {
+                            input: "$productId",
+                            to: "objectId",
+                            onError: null,
+                            onNull: null,
+                        },
+                    },
+                },
+            },
+            {
+                $lookup: {
+                    from: "products",
+                    localField: "productObjectId",
+                    foreignField: "_id",
+                    as: "product",
+                },
+            },
+            {
+                $unwind: "$product",
+            },
+            {
+                $match: {
+                    "product.sellerId": sellerId,
+                    rating: {
+                        $gte: 1,
+                        $lte: 5,
+                    },
+                    comment: {
+                        $type: "string",
+                        $ne: "",
+                    },
+                },
+            },
+            {
+                $sort: {
+                    createdAt: -1,
+                },
+            },
+            {
+                $project: {
+                    _id: 1,
+                    reviewerName: 1,
+                    reviewerImage: 1,
+                    rating: 1,
+                    comment: 1,
+                    createdAt: 1,
+                    updatedAt: 1,
+                    productId: 1,
+                    productName: "$product.name",
+                    productImage: "$product.thumbnail",
+                },
+            },
+        ]).toArray();
+
+        return res.status(200).json({
+            success: true,
+            count: reviews.length,
+            data: reviews,
+        });
+
+    } catch (error) {
+        console.error("Seller reviews error:", error);
+
+        return res.status(500).json({
+            success: false,
+            message: "Failed to fetch seller reviews.",
+        });
+    }
+});
+
+
 // Get reviews for one specific product
 router.get("/product/:productId", async (req, res) => {
     try {
