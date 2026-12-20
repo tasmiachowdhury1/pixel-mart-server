@@ -5,7 +5,7 @@ const getCollections = () => {
     const db = getDB();
 
     return {
-        usersCollection: db.collection("users"),
+        usersCollection: db.collection("user"),
         productsCollection: db.collection("products"),
         categoriesCollection: db.collection("categories"),
         ordersCollection: db.collection("orders"),
