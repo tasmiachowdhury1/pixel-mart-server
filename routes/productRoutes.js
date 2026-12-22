@@ -16,6 +16,7 @@ router.get("/", async (req, res) => {
             minPrice,
             maxPrice,
             rating,
+            minRating,
             fileType,
             sort = "newest",
             page = 1,
@@ -57,22 +58,32 @@ router.get("/", async (req, res) => {
         }
 
         // Filter by price range
-        if (minPrice !== undefined || maxPrice !== undefined) {
+        if (
+            (minPrice !== undefined && minPrice !== "") ||
+            (maxPrice !== undefined && maxPrice !== "")
+        ) {
             filter.price = {};
 
-            if (minPrice !== undefined && Number.isFinite(Number(minPrice))) {
+            if (minPrice !== undefined && minPrice !== "" && Number.isFinite(Number(minPrice))) {
                 filter.price.$gte = Number(minPrice);
             }
 
-            if (maxPrice !== undefined && Number.isFinite(Number(maxPrice))) {
+            if (maxPrice !== undefined && maxPrice !== "" && Number.isFinite(Number(maxPrice))) {
                 filter.price.$lte = Number(maxPrice);
             }
         }
 
-        // Filter by minimum rating
-        if (rating !== undefined && Number.isFinite(Number(rating))) {
+        // Filter by minimum rating (minRating and rating are aliases)
+        const minRatingValue =
+            minRating !== undefined && minRating !== ""
+                ? Number(minRating)
+                : rating !== undefined && rating !== ""
+                    ? Number(rating)
+                    : NaN;
+
+        if (Number.isFinite(minRatingValue)) {
             filter.averageRating = {
-                $gte: Number(rating),
+                $gte: minRatingValue,
             };
         }
 
@@ -81,12 +92,17 @@ router.get("/", async (req, res) => {
             filter.fileType = String(fileType);
         }
 
-        // Sorting options
+        // Sorting options (aliases kept for backward compatibility
+        // with existing client query params)
         const sortOptions = {
+            "price-asc": { price: 1 },
             "price-low": { price: 1 },
+            "price-desc": { price: -1 },
             "price-high": { price: -1 },
             newest: { createdAt: -1 },
+            bestSelling: { totalSales: -1 },
             "best-selling": { totalSales: -1 },
+            rating: { averageRating: -1 },
         };
 
         const sortBy = sortOptions[sort] || sortOptions.newest;
@@ -108,6 +124,10 @@ router.get("/", async (req, res) => {
         res.status(200).json({
             success: true,
             products,
+            total: totalProducts,
+            page: currentPage,
+            totalPages,
+            pageSize,
             pagination: {
                 totalProducts,
                 currentPage,
