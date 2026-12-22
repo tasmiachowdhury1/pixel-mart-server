@@ -2,6 +2,7 @@ import express from "express";
 import { ObjectId } from "mongodb";
 import { getCollections } from "../collections.js";
 import { verifyAdmin } from "../middleware/authMiddleware.js";
+import { last12MonthKeys } from "../utils/months.js";
 
 const router = express.Router();
 
@@ -1300,6 +1301,136 @@ router.delete("/reviews/:reviewId", async (req, res) => {
         return res.status(500).json({
             success: false,
             message: "Failed to remove the review.",
+        });
+    }
+});
+
+/* -------------------------------------------------------------------------- */
+/*                        DASHBOARD CHART STATISTICS                          */
+/* -------------------------------------------------------------------------- */
+
+// GET: Aggregated chart data — monthly sales, monthly signups, and
+// product category distribution (Challenge 3: aggregation pipelines)
+router.get("/stats/charts", async (req, res) => {
+    try {
+        const {
+            usersCollection,
+            productsCollection,
+            ordersCollection,
+        } = getCollections();
+
+        const monthKeys = last12MonthKeys();
+
+        const [salesRows, userRows, categoryRows] = await Promise.all([
+            // (a) PAID orders grouped by createdAt. Orders without a
+            // usable createdAt are excluded instead of failing the pipe.
+            ordersCollection
+                .aggregate([
+                    {
+                        $match: {
+                            paymentStatus: "paid",
+                            createdAt: { $type: "date" },
+                        },
+                    },
+                    {
+                        $group: {
+                            _id: {
+                                $dateToString: {
+                                    format: "%Y-%m",
+                                    date: "$createdAt",
+                                },
+                            },
+                            orders: { $sum: 1 },
+                            revenue: { $sum: "$totalAmount" },
+                        },
+                    },
+                ])
+                .toArray(),
+
+            // (b) users grouped by createdAt
+            usersCollection
+                .aggregate([
+                    {
+                        $match: {
+                            createdAt: { $type: "date" },
+                        },
+                    },
+                    {
+                        $group: {
+                            _id: {
+                                $dateToString: {
+                                    format: "%Y-%m",
+                                    date: "$createdAt",
+                                },
+                            },
+                            count: { $sum: 1 },
+                        },
+                    },
+                ])
+                .toArray(),
+
+            // (c) products grouped by category, biggest first
+            productsCollection
+                .aggregate([
+                    {
+                        $group: {
+                            _id: {
+                                $ifNull: [
+                                    "$category",
+                                    "Uncategorized",
+                                ],
+                            },
+                            count: { $sum: 1 },
+                        },
+                    },
+                    { $sort: { count: -1 } },
+                    {
+                        $project: {
+                            _id: 0,
+                            category: "$_id",
+                            count: 1,
+                        },
+                    },
+                ])
+                .toArray(),
+        ]);
+
+        const salesByMonth = new Map(
+            salesRows.map((row) => [row._id, row])
+        );
+
+        const usersByMonth = new Map(
+            userRows.map((row) => [row._id, row])
+        );
+
+        // Zero-fill the last 12 months (current month included)
+        const monthlySales = monthKeys.map((month) => {
+            const row = salesByMonth.get(month);
+
+            return {
+                month,
+                orders: row?.orders || 0,
+                revenue: Number((row?.revenue || 0).toFixed(2)),
+            };
+        });
+
+        const monthlyUsers = monthKeys.map((month) => ({
+            month,
+            count: usersByMonth.get(month)?.count || 0,
+        }));
+
+        return res.status(200).json({
+            success: true,
+            monthlySales,
+            monthlyUsers,
+            categoryDistribution: categoryRows,
+        });
+    } catch (error) {
+        console.error("Admin chart stats error:", error);
+
+        return res.status(500).json({
+            success: false,
+            message: "Failed to fetch chart statistics.",
         });
     }
 });

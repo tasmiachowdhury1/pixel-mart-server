@@ -6,6 +6,7 @@ import {
     verifySeller,
     verifyBuyer,
 } from "../middleware/authMiddleware.js";
+import { last12MonthKeys } from "../utils/months.js";
 
 const router = express.Router();
 
@@ -868,6 +869,136 @@ router.post("/apply", verifyBuyer, async (req, res) => {
         return res.status(500).json({
             success: false,
             message: "Failed to submit seller application.",
+        });
+    }
+});
+
+// Get the logged-in seller's last 12 months of sales statistics
+router.get("/monthly-stats", verifySeller, async (req, res) => {
+    try {
+        const { ordersCollection } = getCollections();
+
+        // The database user attached by verifySeller; products store
+        // sellerId as this string id (same value as String(req.user.id)).
+        const sellerId = String(req.dbUser._id);
+
+        const monthKeys = last12MonthKeys();
+
+        // Paid orders only: unwind items, convert the stored productId
+        // string to ObjectId, then keep this seller's products.
+        const rows = await ordersCollection.aggregate([
+            {
+                $match: {
+                    paymentStatus: "paid",
+                    createdAt: { $type: "date" },
+                },
+            },
+            {
+                $unwind: "$items",
+            },
+            {
+                $addFields: {
+                    productObjectId: {
+                        $convert: {
+                            input: "$items.productId",
+                            to: "objectId",
+                            onError: null,
+                            onNull: null,
+                        },
+                    },
+                },
+            },
+            {
+                $lookup: {
+                    from: "products",
+                    localField: "productObjectId",
+                    foreignField: "_id",
+                    as: "product",
+                },
+            },
+            {
+                $unwind: "$product",
+            },
+            {
+                $match: {
+                    "product.sellerId": sellerId,
+                },
+            },
+            {
+                $group: {
+                    _id: {
+                        $dateToString: {
+                            format: "%Y-%m",
+                            date: "$createdAt",
+                        },
+                    },
+                    salesCount: {
+                        $sum: {
+                            $ifNull: ["$items.quantity", 1],
+                        },
+                    },
+                    grossEarnings: {
+                        $sum: {
+                            $multiply: [
+                                "$items.price",
+                                {
+                                    $ifNull: [
+                                        "$items.quantity",
+                                        1,
+                                    ],
+                                },
+                            ],
+                        },
+                    },
+                },
+            },
+        ]).toArray();
+
+        const rowsByMonth = new Map(
+            rows.map((row) => [row._id, row])
+        );
+
+        // Zero-fill the last 12 months (current month included)
+        const data = monthKeys.map((month) => {
+            const row = rowsByMonth.get(month);
+
+            const grossEarnings = Number(
+                (row?.grossEarnings || 0).toFixed(2)
+            );
+
+            return {
+                month,
+                salesCount: row?.salesCount || 0,
+                grossEarnings,
+                // Seller keeps 90% after the 10% platform commission
+                netEarnings: Number((grossEarnings * 0.9).toFixed(2)),
+            };
+        });
+
+        const summary = data.reduce(
+            (totals, row) => ({
+                salesCount: totals.salesCount + row.salesCount,
+                grossEarnings: Number(
+                    (totals.grossEarnings + row.grossEarnings).toFixed(2)
+                ),
+                netEarnings: Number(
+                    (totals.netEarnings + row.netEarnings).toFixed(2)
+                ),
+            }),
+            { salesCount: 0, grossEarnings: 0, netEarnings: 0 }
+        );
+
+        return res.status(200).json({
+            success: true,
+            data,
+            summary,
+        });
+    } catch (error) {
+        console.error("Seller monthly stats error:", error);
+
+        return res.status(500).json({
+            success: false,
+            message: "Failed to fetch monthly sales statistics.",
         });
     }
 });
