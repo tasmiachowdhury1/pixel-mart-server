@@ -1,260 +1,445 @@
+
 import express from "express";
-import { ObjectId } from "mongodb";
 import { getCollections } from "../collections.js";
 
 const router = express.Router();
 
-// Cap the catalog we hand to Gemini so the prompt stays small
-const CATALOG_LIMIT = 40;
+const GEMINI_TIMEOUT = 10000;
+const GEMINI_MODEL = "gemini-3.8-flash";
+const MAX_RESULTS = 6;
+const MAX_CANDIDATES = 200;
 
-// Fields we send to the model (never the whole document)
-const CATALOG_PROJECTION = {
+const PRODUCT_PROJECTION = {
     name: 1,
     category: 1,
     price: 1,
     discountPrice: 1,
+    thumbnail: 1,
     shortDescription: 1,
+    description: 1,
     tags: 1,
     totalSales: 1,
     averageRating: 1,
+    sellerName: 1,
 };
 
-/**
- * Defensively extracts a JSON object from model output.
- * Gemini sometimes wraps JSON in markdown fences or adds prose.
- */
+const escapeRegex = (value) =>
+    value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
 const extractJson = (text) => {
-    if (!text || typeof text !== "string") {
-        return null;
-    }
+    if (!text || typeof text !== "string") return null;
 
-    let cleaned = text.trim();
-
-    // Strip markdown code fences (```json ... ``` or ``` ... ```)
-    cleaned = cleaned
+    const cleaned = text
         .replace(/^```(?:json)?\s*/i, "")
-        .replace(/\s*```$/, "")
+        .replace(/\s*```$/i, "")
         .trim();
 
-    // First attempt: parse as-is
     try {
         return JSON.parse(cleaned);
     } catch {
-        // Fall back to the first {...} block in the text
-        const start = cleaned.indexOf("{");
-        const end = cleaned.lastIndexOf("}");
+        return null;
+    }
+};
 
-        if (start !== -1 && end > start) {
-            try {
-                return JSON.parse(cleaned.slice(start, end + 1));
-            } catch {
-                return null;
-            }
-        }
+const getSearchTerms = (values) => {
+    const terms = values
+        .flatMap((value) =>
+            typeof value === "string" ? value.toLowerCase().split(/\s+/) : []
+        )
+        .map((word) => word.replace(/[^a-z0-9-]/g, ""))
+        .filter((word) => word.length > 2);
+
+    return [...new Set(terms)];
+};
+
+// Basic help responses when Gemini is unavailable.
+const getFallbackHelpAnswer = (query) => {
+    const text = query.toLowerCase();
+
+    if (
+        /\b(buy|purchase|buying|purchasing|checkout|order|payment|pay)\b/.test(text)
+    ) {
+        return "To buy a product on PixelMart, browse the Explore Products page and open the product you want. Review its details and price, then follow the purchase or checkout option. Complete the payment process. After a successful purchase, check your account's purchases or orders area to access your product.";
+    }
+
+    if (
+        /\b(download|downloading|access)\b/.test(text) &&
+        /\b(product|purchased|purchase|file|asset|item|download)\b/.test(text)
+    ) {
+        return "To download a product, first make sure you have purchased it. Then open your PixelMart account and look for the purchases or orders section. Find your purchased product and use its download option, if available.";
     }
 
     return null;
 };
 
-// POST /api/ai/recommend — AI-powered product recommendations
+const getProductText = (product) => {
+    const tags = Array.isArray(product.tags)
+        ? product.tags.join(" ")
+        : "";
+
+    return [
+        product.name,
+        product.category,
+        product.shortDescription,
+        product.description,
+        tags,
+    ]
+        .filter(Boolean)
+        .join(" ")
+        .toLowerCase();
+};
+
+const rankProducts = (products, keywords, categories) => {
+    return products
+        .map((product) => {
+            const name = String(product.name || "").toLowerCase();
+            const category = String(product.category || "").toLowerCase();
+            const description = String(
+                product.shortDescription || product.description || ""
+            ).toLowerCase();
+
+            const tags = Array.isArray(product.tags)
+                ? product.tags.join(" ").toLowerCase()
+                : "";
+
+            const searchableText = getProductText(product);
+
+            let score = 0;
+            const matchedTerms = [];
+
+            for (const keyword of keywords) {
+                if (!searchableText.includes(keyword)) continue;
+
+                matchedTerms.push(keyword);
+
+                if (name.includes(keyword)) score += 10;
+                if (category.includes(keyword)) score += 8;
+                if (tags.includes(keyword)) score += 6;
+                if (description.includes(keyword)) score += 3;
+            }
+
+            for (const wantedCategory of categories) {
+                if (
+                    category.includes(wantedCategory) ||
+                    wantedCategory.includes(category)
+                ) {
+                    score += 12;
+                }
+            }
+
+            score += Math.min(Number(product.totalSales) || 0, 100) * 0.02;
+            score += (Number(product.averageRating) || 0) * 0.5;
+
+            const reason =
+                matchedTerms.length > 0
+                    ? `Matches your request through ${matchedTerms
+                        .slice(0, 3)
+                        .join(", ")}.`
+                    : "Recommended based on its category and popularity.";
+
+            return {
+                ...product,
+                id: String(product._id),
+                score,
+                reason,
+            };
+        })
+        .filter((product) => product.score > 0)
+        .sort((a, b) => b.score - a.score)
+        .slice(0, MAX_RESULTS)
+        .map(({ score, ...product }) => product);
+};
+
+// POST /api/ai/recommend
 router.post("/recommend", async (req, res) => {
     try {
-        const query = typeof req.body?.query === "string"
-            ? req.body.query.trim()
-            : "";
+        const query =
+            typeof req.body?.query === "string"
+                ? req.body.query.trim()
+                : "";
 
         if (!query) {
             return res.status(400).json({
                 success: false,
-                message: "Please provide a search query.",
+                message: "Please describe what you are looking for.",
             });
         }
 
-        const apiKey = process.env.GEMINI_API_KEY;
-
-        if (!apiKey) {
-            return res.status(503).json({
+        if (query.length > 500) {
+            return res.status(400).json({
                 success: false,
-                message: "AI recommendations are not configured on this server.",
+                message: "Your search description is too long.",
             });
         }
 
         const { productsCollection } = getCollections();
 
-        // Build a compact catalog of approved products for the model
-        const catalog = await productsCollection
-            .find({ status: "approved" }, { projection: CATALOG_PROJECTION })
-            .sort({ totalSales: -1 })
-            .limit(CATALOG_LIMIT)
-            .toArray();
+        let intent = {
+            intentType: "product_search",
+            keywords: [],
+            categories: [],
+            minPrice: null,
+            maxPrice: null,
+            answer: "",
+        };
 
-        if (catalog.length === 0) {
-            return res.status(200).json({
-                success: true,
-                recommendations: [],
-                message: "No products are available to recommend yet.",
-            });
-        }
+        let aiFallback = false;
 
-        const catalogJson = JSON.stringify(
-            catalog.map((product) => ({
-                id: String(product._id),
-                name: product.name,
-                category: product.category,
-                price: product.price,
-                discountPrice: product.discountPrice ?? null,
-                shortDescription: product.shortDescription,
-                tags: product.tags || [],
-                totalSales: product.totalSales || 0,
-                averageRating: product.averageRating || 0,
-            }))
-        );
+        const apiKey = process.env.GEMINI_API_KEY;
 
-        const systemInstruction = [
-            "You are a product recommender for PixelMart, a digital product marketplace",
-            "for templates, UI kits, graphics, fonts, code snippets and other digital goods.",
-            "Based on the user's query, pick the most relevant products from the provided catalog.",
-            "Respond with STRICT JSON only — no markdown fences, no commentary — in exactly this shape:",
-            '{"recommendations":[{"id":"...","reason":"..."}]}',
-            `Each "id" MUST be one of the ids from the provided catalog (never invent ids).`,
-            'Each "reason" must be one short sentence tailored to the query.',
-            "Return 3 to 5 recommendations, ordered by relevance. If nothing matches, return {\"recommendations\":[]}.",
-        ].join(" ");
+        // Step 1: Understand the user's intent using Gemini.
+        if (apiKey) {
+            const prompt = `
+You are PixelMart's AI assistant on the Explore Products page.
 
-        let geminiResponse;
+PixelMart is a digital marketplace for digital products such as
+website templates, UI kits, source code, graphics, illustrations,
+e-books, and presentation templates.
 
-        try {
-            geminiResponse = await fetch(
-                `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent?key=${apiKey}`,
-                {
-                    method: "POST",
-                    headers: {
-                        "Content-Type": "application/json",
-                    },
-                    body: JSON.stringify({
-                        systemInstruction: {
-                            parts: [{ text: systemInstruction }],
+Identify what the user wants.
+
+There are two possible intent types:
+
+1. "product_search"
+Use this when the user wants to find, discover, recommend,
+or filter digital products.
+
+2. "marketplace_help"
+Use this when the user asks questions about using PixelMart,
+including how to buy, purchase, pay for, download, or access products.
+
+Return JSON only in this exact format:
+
+{
+  "intentType": "product_search",
+  "keywords": [],
+  "categories": [],
+  "minPrice": null,
+  "maxPrice": null,
+  "answer": ""
+}
+
+Rules:
+- For product_search, extract relevant product keywords and categories.
+- Include useful synonyms when appropriate.
+- Only include prices when the user clearly mentions a budget.
+- For marketplace_help, provide a short, helpful answer.
+- Do not recommend products for marketplace_help.
+- Do not invent product information or unsupported website features.
+- For unrelated questions, use marketplace_help and politely explain
+  that you can help with finding and purchasing digital products on PixelMart.
+- Prices must be numbers or null.
+- The answer field should be empty for product_search.
+
+User request: ${JSON.stringify(query)}
+`;
+
+            try {
+                const geminiResponse = await fetch(
+                    `https://generativelanguage.googleapis.com/v1beta/models/${GEMINI_MODEL}:generateContent?key=${apiKey}`,
+                    {
+                        method: "POST",
+                        headers: {
+                            "Content-Type": "application/json",
                         },
-                        contents: [
-                            {
-                                role: "user",
-                                parts: [
-                                    {
-                                        text: `User query: "${query}"\n\nCatalog:\n${catalogJson}`,
-                                    },
-                                ],
+                        signal: AbortSignal.timeout(GEMINI_TIMEOUT),
+                        body: JSON.stringify({
+                            contents: [
+                                {
+                                    role: "user",
+                                    parts: [{ text: prompt }],
+                                },
+                            ],
+                            generationConfig: {
+                                responseMimeType: "application/json",
+                                temperature: 0.2,
                             },
-                        ],
-                        generationConfig: {
-                            responseMimeType: "application/json",
-                            temperature: 0.4,
-                        },
-                    }),
+                        }),
+                    }
+                );
+
+                if (!geminiResponse.ok) {
+                    const details = await geminiResponse.text();
+
+                    console.error("Gemini API error:", {
+                        status: geminiResponse.status,
+                        details: details.slice(0, 1000),
+                    });
+
+                    aiFallback = true;
+                } else {
+                    const geminiData = await geminiResponse.json();
+
+                    const modelText = (
+                        geminiData?.candidates?.[0]?.content?.parts || []
+                    )
+                        .map((part) => part.text || "")
+                        .join("");
+
+                    const parsedIntent = extractJson(modelText);
+
+                    if (
+                        parsedIntent &&
+                        ["product_search", "marketplace_help"].includes(
+                            parsedIntent.intentType
+                        )
+                    ) {
+                        intent = {
+                            ...intent,
+                            ...parsedIntent,
+                        };
+                    } else {
+                        console.error(
+                            "Invalid Gemini intent response:",
+                            modelText
+                        );
+
+                        aiFallback = true;
+                    }
                 }
-            );
-        } catch (networkError) {
-            console.error("Gemini network error:", networkError.message);
-
-            return res.status(502).json({
-                success: false,
-                message: "The AI service is unreachable right now. Please try again shortly.",
-            });
-        }
-
-        if (!geminiResponse.ok) {
-            // Never forward the API key or upstream body to the client.
-            console.error(
-                "Gemini request failed with status:",
-                geminiResponse.status
+            } catch (error) {
+                console.error("Gemini connection error:", error);
+                aiFallback = true;
+            }
+        } else {
+            console.warn(
+                "GEMINI_API_KEY is missing. Using fallback responses."
             );
 
-            return res.status(502).json({
-                success: false,
-                message: "The AI service could not process your request. Please try again shortly.",
-            });
+            aiFallback = true;
         }
 
-        let geminiData;
+        // Step 2: Handle marketplace help without searching products.
+        const fallbackHelpAnswer = getFallbackHelpAnswer(query);
 
-        try {
-            geminiData = await geminiResponse.json();
-        } catch {
-            return res.status(502).json({
-                success: false,
-                message: "The AI service returned an unexpected response. Please try again shortly.",
-            });
-        }
-
-        const modelText = (geminiData?.candidates?.[0]?.content?.parts || [])
-            .map((part) => part.text || "")
-            .join("");
-
-        const parsed = extractJson(modelText);
-
-        // Fallback: if the model output could not be parsed at all,
-        // fall back to the best-selling products in the catalog.
-        if (parsed === null) {
-            const fallback = catalog.slice(0, 5).map((product) => ({
-                ...product,
-                id: String(product._id),
-                reason: "A popular choice in the PixelMart marketplace.",
-            }));
-
+        if (
+            intent.intentType === "marketplace_help" ||
+            (aiFallback && fallbackHelpAnswer)
+        ) {
             return res.status(200).json({
                 success: true,
-                recommendations: fallback,
+                responseType: "help",
+                answer:
+                    intent.intentType === "marketplace_help" &&
+                        intent.answer?.trim()
+                        ? intent.answer
+                        : fallbackHelpAnswer ||
+                        "I can help you find digital products and understand how to purchase them on PixelMart.",
+                recommendations: [],
+                aiFallback,
             });
         }
 
-        const items = Array.isArray(parsed?.recommendations)
-            ? parsed.recommendations
+        // Step 3: Prepare product-search keywords.
+        const keywords = getSearchTerms([
+            query,
+            ...(Array.isArray(intent.keywords) ? intent.keywords : []),
+        ]);
+
+        const categories = Array.isArray(intent.categories)
+            ? intent.categories
+                .filter((item) => typeof item === "string")
+                .map((item) => item.toLowerCase().trim())
+                .filter(Boolean)
             : [];
 
-        // Keep only recommendations whose id exists in the catalog we sent
-        const catalogIds = new Set(catalog.map((p) => String(p._id)));
+        // Step 4: Search approved products in MongoDB.
+        const searchConditions = keywords.map((keyword) => {
+            const regex = new RegExp(escapeRegex(keyword), "i");
 
-        const matchedIds = items
-            .map((item) => String(item?.id || ""))
-            .filter((id) => catalogIds.has(id));
+            return {
+                $or: [
+                    { name: regex },
+                    { category: regex },
+                    { shortDescription: regex },
+                    { description: regex },
+                    { tags: regex },
+                ],
+            };
+        });
 
-        if (matchedIds.length === 0) {
+        const categoryConditions = categories.map((category) => ({
+            category: new RegExp(escapeRegex(category), "i"),
+        }));
+
+        const conditions = [
+            ...searchConditions,
+            ...categoryConditions,
+        ];
+
+        if (conditions.length === 0) {
             return res.status(200).json({
                 success: true,
+                responseType: "products",
                 recommendations: [],
+                aiFallback,
+                message: "No matching products were found.",
             });
         }
 
-        // Resolve full product documents for the matching ids
-        const objectIds = matchedIds
-            .filter((id) => ObjectId.isValid(id))
-            .map((id) => new ObjectId(id));
+        const mongoQuery = {
+            status: "approved",
+            $or: conditions,
+        };
 
-        const products = await productsCollection
-            .find({
-                _id: { $in: objectIds },
-                status: "approved",
+        const candidates = await productsCollection
+            .find(mongoQuery, {
+                projection: PRODUCT_PROJECTION,
             })
+            .limit(MAX_CANDIDATES)
             .toArray();
 
-        const reasonById = new Map(
-            items.map((item) => [String(item?.id || ""), String(item?.reason || "")])
-        );
+        // Step 5: Apply optional budget preferences.
+        const minPrice =
+            typeof intent.minPrice === "number" &&
+                Number.isFinite(intent.minPrice)
+                ? Math.max(0, intent.minPrice)
+                : null;
 
-        // Preserve the order the model returned
-        const recommendations = matchedIds
-            .map((id) => products.find((p) => String(p._id) === id))
-            .filter(Boolean)
-            .map((product) => ({
-                ...product,
-                id: String(product._id),
-                reason: reasonById.get(String(product._id)) || "",
-            }));
+        const maxPrice =
+            typeof intent.maxPrice === "number" &&
+                Number.isFinite(intent.maxPrice)
+                ? Math.max(0, intent.maxPrice)
+                : null;
+
+        const budgetFiltered = candidates.filter((product) => {
+            const effectivePrice =
+                product.discountPrice != null &&
+                    product.discountPrice < product.price
+                    ? product.discountPrice
+                    : product.price;
+
+            if (minPrice !== null && effectivePrice < minPrice) {
+                return false;
+            }
+
+            if (maxPrice !== null && effectivePrice > maxPrice) {
+                return false;
+            }
+
+            return true;
+        });
+
+        // Step 6: Rank products using marketplace data.
+        const recommendations = rankProducts(
+            budgetFiltered,
+            keywords,
+            categories
+        );
 
         return res.status(200).json({
             success: true,
+            responseType: "products",
             recommendations,
+            aiFallback,
+            message: aiFallback
+                ? recommendations.length > 0
+                    ? "AI is temporarily unavailable. Here are the closest matches based on your keywords."
+                    : "AI is temporarily unavailable, and no matching products were found."
+                : recommendations.length > 0
+                    ? "Products matched to your request."
+                    : "No matching products were found.",
         });
-
     } catch (error) {
         console.error("AI recommendation error:", error);
 
