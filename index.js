@@ -10,6 +10,7 @@ import reviewRoutes from "./routes/reviewRoutes.js";
 import orderRoutes from "./routes/orderRoutes.js";
 import stripeWebhookRoutes from "./routes/stripeWebhookRoutes.js";
 import adminRoutes from "./routes/adminRoutes.js";
+import aiRoutes from "./routes/aiRoutes.js";
 
 dotenv.config();
 
@@ -37,6 +38,7 @@ app.use("/api/products", productRoutes);
 app.use("/api/creators", creatorRoutes);
 app.use("/api/reviews", reviewRoutes);
 app.use("/api/orders", orderRoutes);
+app.use("/api/ai", aiRoutes);
 
 // Server Status
 app.get("/", (req, res) => {
