@@ -618,4 +618,467 @@ router.patch("/products/:productId/reject", async (req, res) => {
     }
 });
 
+/* -------------------------------------------------------------------------- */
+/*                          ORDER MANAGEMENT                                  */
+/* -------------------------------------------------------------------------- */
+
+// GET: Fetch all orders (any status) with buyer info, search, status
+// filter, and pagination
+router.get("/orders", async (req, res) => {
+    try {
+        const { ordersCollection } = getCollections();
+
+        const search = String(req.query.search || "").trim();
+        const status = String(req.query.status || "all").trim().toLowerCase();
+
+        const page = Math.max(1, parseInt(req.query.page, 10) || 1);
+        const limit = Math.min(
+            50,
+            Math.max(1, parseInt(req.query.limit, 10) || 10)
+        );
+
+        // Real values of paymentStatus / orderStatus on order documents.
+        const allowedStatuses = [
+            "pending",
+            "paid",
+            "failed",
+            "expired",
+            "completed",
+            "cancelled",
+        ];
+
+        const andConditions = [];
+
+        if (allowedStatuses.includes(status)) {
+            // "pending" exists on both fields, the other values only on one.
+            // Matching either keeps the filter honest regardless of where the
+            // checkout flow recorded the status.
+            andConditions.push({
+                $or: [
+                    { paymentStatus: status },
+                    { orderStatus: status },
+                ],
+            });
+        } else if (status !== "all") {
+            return res.status(400).json({
+                success: false,
+                message: "Invalid order status filter.",
+            });
+        }
+
+        if (search) {
+            const escapedSearch = search.replace(
+                /[.*+?^${}()|[\]\\]/g,
+                "\\$&"
+            );
+
+            const searchRegex = new RegExp(escapedSearch, "i");
+
+            andConditions.push({
+                $or: [
+                    // Order id (matched as a case-insensitive substring)
+                    {
+                        $expr: {
+                            $ne: [
+                                {
+                                    $indexOfCP: [
+                                        {
+                                            $toLower: {
+                                                $toString: "$_id",
+                                            },
+                                        },
+                                        search.toLowerCase(),
+                                    ],
+                                },
+                                -1,
+                            ],
+                        },
+                    },
+                    // Transaction ids
+                    { stripeSessionId: searchRegex },
+                    { stripePaymentIntentId: searchRegex },
+                    // Buyer email
+                    { buyerEmail: searchRegex },
+                ],
+            });
+        }
+
+        const matchStage = andConditions.length
+            ? { $and: andConditions }
+            : {};
+
+        const skip = (page - 1) * limit;
+
+        const pipeline = [
+            { $match: matchStage },
+
+            // Join the buyer's account by id (string -> ObjectId) or email,
+            // projecting only name/email — never password or session fields.
+            {
+                $lookup: {
+                    from: "user",
+                    let: {
+                        buyerObjectId: {
+                            $convert: {
+                                input: "$buyerId",
+                                to: "objectId",
+                                onError: null,
+                                onNull: null,
+                            },
+                        },
+                        email: "$buyerEmail",
+                    },
+                    pipeline: [
+                        {
+                            $match: {
+                                $expr: {
+                                    $or: [
+                                        {
+                                            $eq: [
+                                                "$_id",
+                                                "$$buyerObjectId",
+                                            ],
+                                        },
+                                        {
+                                            $eq: [
+                                                "$email",
+                                                "$$email",
+                                            ],
+                                        },
+                                    ],
+                                },
+                            },
+                        },
+                        {
+                            $project: {
+                                name: 1,
+                                email: 1,
+                            },
+                        },
+                    ],
+                    as: "buyerUser",
+                },
+            },
+
+            // Flatten the lookup result so missing fields fall back to the
+            // order's embedded buyerName/buyerEmail correctly ($ifNull on a
+            // field path through an array yields [] instead of "missing").
+            {
+                $addFields: {
+                    buyerUserDoc: {
+                        $arrayElemAt: ["$buyerUser", 0],
+                    },
+                },
+            },
+
+            { $sort: { createdAt: -1 } },
+
+            {
+                $facet: {
+                    orders: [
+                        { $skip: skip },
+                        { $limit: limit },
+                        {
+                            $project: {
+                                _id: 0,
+                                orderId: { $toString: "$_id" },
+                                date: "$createdAt",
+                                buyer: {
+                                    name: {
+                                        $ifNull: [
+                                            "$buyerUserDoc.name",
+                                            "$buyerName",
+                                        ],
+                                    },
+                                    email: {
+                                        $ifNull: [
+                                            "$buyerUserDoc.email",
+                                            "$buyerEmail",
+                                        ],
+                                    },
+                                },
+                                items: {
+                                    $map: {
+                                        input: {
+                                            $ifNull: ["$items", []],
+                                        },
+                                        as: "item",
+                                        in: {
+                                            productId:
+                                                "$$item.productId",
+                                            name: "$$item.name",
+                                            quantity: {
+                                                $ifNull: [
+                                                    "$$item.quantity",
+                                                    1,
+                                                ],
+                                            },
+                                            price: "$$item.price",
+                                        },
+                                    },
+                                },
+                                totalAmount: 1,
+                                currency: 1,
+                                paymentStatus: 1,
+                                orderStatus: 1,
+                            },
+                        },
+                    ],
+                    total: [{ $count: "count" }],
+                },
+            },
+        ];
+
+        const [result] = await ordersCollection
+            .aggregate(pipeline)
+            .toArray();
+
+        const orders = result?.orders || [];
+        const total = result?.total[0]?.count || 0;
+
+        return res.status(200).json({
+            success: true,
+            orders,
+            total,
+            page,
+            totalPages: Math.ceil(total / limit),
+            pageSize: limit,
+        });
+    } catch (error) {
+        console.error("Fetch admin orders error:", error);
+
+        return res.status(500).json({
+            success: false,
+            message: "Failed to fetch orders.",
+        });
+    }
+});
+
+/* -------------------------------------------------------------------------- */
+/*                          PAYMENT MANAGEMENT                                */
+/* -------------------------------------------------------------------------- */
+
+// GET: Fetch payment records with buyer info, search, status filter,
+// and pagination
+router.get("/payments", async (req, res) => {
+    try {
+        const { paymentsCollection } = getCollections();
+
+        const search = String(req.query.search || "").trim();
+        const status = String(req.query.status || "all").trim().toLowerCase();
+
+        const page = Math.max(1, parseInt(req.query.page, 10) || 1);
+        const limit = Math.min(
+            50,
+            Math.max(1, parseInt(req.query.limit, 10) || 10)
+        );
+
+        // Real paymentStatus values written to the payments collection.
+        const allowedStatuses = [
+            "pending",
+            "paid",
+            "failed",
+            "expired",
+        ];
+
+        const matchStage = {};
+
+        if (allowedStatuses.includes(status)) {
+            matchStage.paymentStatus = status;
+        } else if (status !== "all") {
+            return res.status(400).json({
+                success: false,
+                message: "Invalid payment status filter.",
+            });
+        }
+
+        if (search) {
+            const escapedSearch = search.replace(
+                /[.*+?^${}()|[\]\\]/g,
+                "\\$&"
+            );
+
+            const searchRegex = new RegExp(escapedSearch, "i");
+
+            matchStage.$or = [
+                // Transaction ids
+                { stripePaymentIntentId: searchRegex },
+                { stripeSessionId: searchRegex },
+                // Order id (matched as a case-insensitive substring)
+                {
+                    $expr: {
+                        $ne: [
+                            {
+                                $indexOfCP: [
+                                    {
+                                        $toLower: {
+                                            $toString: "$orderId",
+                                        },
+                                    },
+                                    search.toLowerCase(),
+                                ],
+                            },
+                            -1,
+                        ],
+                    },
+                },
+            ];
+        }
+
+        const skip = (page - 1) * limit;
+
+        const pipeline = [
+            { $match: matchStage },
+
+            // Join the buyer's account by id or email (name/email only)
+            {
+                $lookup: {
+                    from: "user",
+                    let: {
+                        buyerObjectId: {
+                            $convert: {
+                                input: "$buyerId",
+                                to: "objectId",
+                                onError: null,
+                                onNull: null,
+                            },
+                        },
+                        email: "$buyerEmail",
+                    },
+                    pipeline: [
+                        {
+                            $match: {
+                                $expr: {
+                                    $or: [
+                                        {
+                                            $eq: [
+                                                "$_id",
+                                                "$$buyerObjectId",
+                                            ],
+                                        },
+                                        {
+                                            $eq: [
+                                                "$email",
+                                                "$$email",
+                                            ],
+                                        },
+                                    ],
+                                },
+                            },
+                        },
+                        {
+                            $project: {
+                                name: 1,
+                                email: 1,
+                            },
+                        },
+                    ],
+                    as: "buyerUser",
+                },
+            },
+
+            // Fallback buyer name lives on the order document
+            {
+                $lookup: {
+                    from: "orders",
+                    localField: "orderId",
+                    foreignField: "_id",
+                    as: "order",
+                },
+            },
+
+            // Flatten both lookups so $ifNull sees real missing fields
+            // (field paths through arrays resolve to [] instead).
+            {
+                $addFields: {
+                    buyerUserDoc: {
+                        $arrayElemAt: ["$buyerUser", 0],
+                    },
+                    orderDoc: {
+                        $arrayElemAt: ["$order", 0],
+                    },
+                },
+            },
+
+            { $sort: { createdAt: -1 } },
+
+            {
+                $facet: {
+                    payments: [
+                        { $skip: skip },
+                        { $limit: limit },
+                        {
+                            $project: {
+                                _id: 0,
+                                // Payment intent is the canonical transaction
+                                // id; the session id covers pre-payment rows.
+                                transactionId: {
+                                    $ifNull: [
+                                        "$stripePaymentIntentId",
+                                        "$stripeSessionId",
+                                    ],
+                                },
+                                stripeSessionId: 1,
+                                orderId: { $toString: "$orderId" },
+                                buyer: {
+                                    name: {
+                                        $ifNull: [
+                                            "$buyerUserDoc.name",
+                                            {
+                                                $ifNull: [
+                                                    "$orderDoc.buyerName",
+                                                    "",
+                                                ],
+                                            },
+                                        ],
+                                    },
+                                    email: {
+                                        $ifNull: [
+                                            "$buyerUserDoc.email",
+                                            "$buyerEmail",
+                                        ],
+                                    },
+                                },
+                                gateway: { $literal: "stripe" },
+                                amount: 1,
+                                currency: 1,
+                                paymentStatus: 1,
+                                // Prefer the validation date, fall back to
+                                // when the payment record was created.
+                                date: {
+                                    $ifNull: ["$paidAt", "$createdAt"],
+                                },
+                            },
+                        },
+                    ],
+                    total: [{ $count: "count" }],
+                },
+            },
+        ];
+
+        const [result] = await paymentsCollection
+            .aggregate(pipeline)
+            .toArray();
+
+        const payments = result?.payments || [];
+        const total = result?.total[0]?.count || 0;
+
+        return res.status(200).json({
+            success: true,
+            payments,
+            total,
+            page,
+            totalPages: Math.ceil(total / limit),
+            pageSize: limit,
+        });
+    } catch (error) {
+        console.error("Fetch admin payments error:", error);
+
+        return res.status(500).json({
+            success: false,
+            message: "Failed to fetch payments.",
+        });
+    }
+});
+
 export default router;
