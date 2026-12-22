@@ -1081,4 +1081,227 @@ router.get("/payments", async (req, res) => {
     }
 });
 
+/* -------------------------------------------------------------------------- */
+/*                          REVIEW MANAGEMENT                                 */
+/* -------------------------------------------------------------------------- */
+
+// GET: Fetch all reviews with reviewer and product names
+router.get("/reviews", async (req, res) => {
+    try {
+        const { reviewsCollection } = getCollections();
+
+        const ratingRaw = String(req.query.rating || "").trim();
+
+        const page = Math.max(1, parseInt(req.query.page, 10) || 1);
+        const limit = Math.min(
+            50,
+            Math.max(1, parseInt(req.query.limit, 10) || 10)
+        );
+
+        const matchStage = {};
+
+        if (ratingRaw && ratingRaw !== "all") {
+            const rating = Number(ratingRaw);
+
+            if (!Number.isInteger(rating) || rating < 1 || rating > 5) {
+                return res.status(400).json({
+                    success: false,
+                    message: "Invalid rating filter.",
+                });
+            }
+
+            matchStage.rating = rating;
+        }
+
+        const skip = (page - 1) * limit;
+
+        const pipeline = [
+            { $match: matchStage },
+
+            // productId is stored as an ObjectId by the API but may be a
+            // string in older documents — same conversion used elsewhere.
+            {
+                $addFields: {
+                    productObjectId: {
+                        $convert: {
+                            input: "$productId",
+                            to: "objectId",
+                            onError: null,
+                            onNull: null,
+                        },
+                    },
+                    buyerObjectId: {
+                        $convert: {
+                            input: "$buyerId",
+                            to: "objectId",
+                            onError: null,
+                            onNull: null,
+                        },
+                    },
+                },
+            },
+            {
+                $lookup: {
+                    from: "products",
+                    localField: "productObjectId",
+                    foreignField: "_id",
+                    as: "product",
+                },
+            },
+            {
+                $lookup: {
+                    from: "user",
+                    localField: "buyerObjectId",
+                    foreignField: "_id",
+                    as: "reviewerUser",
+                },
+            },
+
+            // Flatten the reviewer lookup so $ifNull sees real missing
+            // fields (field paths through arrays resolve to [] instead).
+            {
+                $addFields: {
+                    reviewerUserDoc: {
+                        $arrayElemAt: ["$reviewerUser", 0],
+                    },
+                },
+            },
+
+            { $sort: { createdAt: -1 } },
+
+            {
+                $facet: {
+                    reviews: [
+                        { $skip: skip },
+                        { $limit: limit },
+                        {
+                            $project: {
+                                _id: 0,
+                                reviewId: { $toString: "$_id" },
+                                productId: {
+                                    $toString: {
+                                        $ifNull: ["$productId", ""],
+                                    },
+                                },
+                                productName: {
+                                    $ifNull: [
+                                        {
+                                            $arrayElemAt: [
+                                                "$product.name",
+                                                0,
+                                            ],
+                                        },
+                                        "Unknown product",
+                                    ],
+                                },
+                                productImage: {
+                                    $arrayElemAt: [
+                                        "$product.thumbnail",
+                                        0,
+                                    ],
+                                },
+                                // Seeded reviews only carry reviewerName;
+                                // account-backed reviews resolve the name
+                                // and email from the buyer's user document.
+                                reviewer: {
+                                    name: {
+                                        $ifNull: [
+                                            "$reviewerUserDoc.name",
+                                            "$reviewerName",
+                                        ],
+                                    },
+                                    email: {
+                                        $ifNull: [
+                                            "$reviewerUserDoc.email",
+                                            null,
+                                        ],
+                                    },
+                                },
+                                rating: 1,
+                                comment: 1,
+                                createdAt: 1,
+                                updatedAt: 1,
+                            },
+                        },
+                    ],
+                    total: [{ $count: "count" }],
+                },
+            },
+        ];
+
+        const [result] = await reviewsCollection
+            .aggregate(pipeline)
+            .toArray();
+
+        const reviews = result?.reviews || [];
+        const total = result?.total[0]?.count || 0;
+
+        return res.status(200).json({
+            success: true,
+            reviews,
+            total,
+            page,
+            totalPages: Math.ceil(total / limit),
+            pageSize: limit,
+        });
+    } catch (error) {
+        console.error("Fetch admin reviews error:", error);
+
+        return res.status(500).json({
+            success: false,
+            message: "Failed to fetch reviews.",
+        });
+    }
+});
+
+// DELETE: Remove a review during admin moderation
+router.delete("/reviews/:reviewId", async (req, res) => {
+    try {
+        const { reviewsCollection } = getCollections();
+
+        const { reviewId } = req.params;
+        const reason =
+            typeof req.body?.reason === "string"
+                ? req.body.reason.trim()
+                : "";
+
+        if (!ObjectId.isValid(reviewId)) {
+            return res.status(400).json({
+                success: false,
+                message: "Invalid review ID.",
+            });
+        }
+
+        if (!reason) {
+            return res.status(400).json({
+                success: false,
+                message: "A removal reason is required.",
+            });
+        }
+
+        const result = await reviewsCollection.deleteOne({
+            _id: new ObjectId(reviewId),
+        });
+
+        if (result.deletedCount === 0) {
+            return res.status(404).json({
+                success: false,
+                message: "Review not found.",
+            });
+        }
+
+        return res.status(200).json({
+            success: true,
+            message: "Review removed successfully.",
+        });
+    } catch (error) {
+        console.error("Delete admin review error:", error);
+
+        return res.status(500).json({
+            success: false,
+            message: "Failed to remove the review.",
+        });
+    }
+});
+
 export default router;
