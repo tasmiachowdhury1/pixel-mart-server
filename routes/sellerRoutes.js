@@ -1,39 +1,23 @@
 import express from "express";
 import { ObjectId } from "mongodb";
 import { getCollections } from "../collections.js";
-import authMiddleware from "../middleware/authMiddleware.js";
+import {
+    verifyToken,
+    verifySeller,
+    verifyBuyer,
+} from "../middleware/authMiddleware.js";
 
 const router = express.Router();
 
 // Get seller dashboard overview
-router.get("/overview", authMiddleware, async (req, res) => {
+router.get("/overview", verifySeller, async (req, res) => {
     try {
         const {
-            usersCollection,
             productsCollection,
             ordersCollection,
         } = getCollections();
 
         const userId = String(req.user.id);
-
-        if (!ObjectId.isValid(userId)) {
-            return res.status(400).json({
-                success: false,
-                message: "Invalid user ID.",
-            });
-        }
-
-        // Verify the user's seller role from the database
-        const user = await usersCollection.findOne({
-            _id: new ObjectId(userId),
-        });
-
-        if (!user || user.role !== "seller") {
-            return res.status(403).json({
-                success: false,
-                message: "Seller access required.",
-            });
-        }
 
         // Get product statistics
         const [
@@ -174,10 +158,9 @@ router.get("/overview", authMiddleware, async (req, res) => {
 });
 
 // Delete a seller's product
-router.delete("/my-products/:productId", authMiddleware, async (req, res) => {
+router.delete("/my-products/:productId", verifySeller, async (req, res) => {
     try {
         const {
-            usersCollection,
             productsCollection,
             ordersCollection,
             reviewsCollection,
@@ -186,22 +169,10 @@ router.delete("/my-products/:productId", authMiddleware, async (req, res) => {
         const userId = String(req.user.id);
         const { productId } = req.params;
 
-        if (!ObjectId.isValid(userId) || !ObjectId.isValid(productId)) {
+        if (!ObjectId.isValid(productId)) {
             return res.status(400).json({
                 success: false,
-                message: "Invalid user or product ID.",
-            });
-        }
-
-        // Verify seller role
-        const user = await usersCollection.findOne({
-            _id: new ObjectId(userId),
-        });
-
-        if (!user || user.role !== "seller") {
-            return res.status(403).json({
-                success: false,
-                message: "Seller access required.",
+                message: "Invalid product ID.",
             });
         }
 
@@ -269,29 +240,11 @@ router.delete("/my-products/:productId", authMiddleware, async (req, res) => {
 });
 
 // Get the logged-in seller's products
-router.get("/my-products", authMiddleware, async (req, res) => {
+router.get("/my-products", verifySeller, async (req, res) => {
     try {
-        const { usersCollection, productsCollection } = getCollections();
+        const { productsCollection } = getCollections();
 
         const userId = String(req.user.id);
-
-        if (!ObjectId.isValid(userId)) {
-            return res.status(400).json({
-                success: false,
-                message: "Invalid user ID.",
-            });
-        }
-
-        const user = await usersCollection.findOne({
-            _id: new ObjectId(userId),
-        });
-
-        if (!user || user.role !== "seller") {
-            return res.status(403).json({
-                success: false,
-                message: "Seller access required.",
-            });
-        }
 
         const {
             search,
@@ -358,29 +311,11 @@ router.get("/my-products", authMiddleware, async (req, res) => {
 });
 
 // Create a new digital product
-router.post("/my-products", authMiddleware, async (req, res) => {
+router.post("/my-products", verifySeller, async (req, res) => {
     try {
-        const { usersCollection, productsCollection } = getCollections();
+        const { productsCollection } = getCollections();
 
         const userId = String(req.user.id);
-
-        if (!ObjectId.isValid(userId)) {
-            return res.status(400).json({
-                success: false,
-                message: "Invalid user ID.",
-            });
-        }
-
-        const user = await usersCollection.findOne({
-            _id: new ObjectId(userId),
-        });
-
-        if (!user || user.role !== "seller") {
-            return res.status(403).json({
-                success: false,
-                message: "Seller access required.",
-            });
-        }
 
         const {
             name,
@@ -463,8 +398,8 @@ router.post("/my-products", authMiddleware, async (req, res) => {
             totalReviews: 0,
             totalSales: 0,
             sellerId: userId,
-            sellerName: user.name || "",
-            sellerImage: user.image || "",
+            sellerName: req.dbUser.name || "",
+            sellerImage: req.dbUser.image || "",
             status: "pending",
             isDemo: false,
             createdAt: new Date(),
@@ -490,33 +425,11 @@ router.post("/my-products", authMiddleware, async (req, res) => {
 });
 
 // Get the logged-in seller's orders
-router.get("/my-orders", authMiddleware, async (req, res) => {
+router.get("/my-orders", verifySeller, async (req, res) => {
     try {
-        const {
-            usersCollection,
-            ordersCollection,
-        } = getCollections();
+        const { ordersCollection } = getCollections();
 
         const userId = String(req.user.id);
-
-        if (!ObjectId.isValid(userId)) {
-            return res.status(400).json({
-                success: false,
-                message: "Invalid user ID.",
-            });
-        }
-
-        // Verify seller role from database
-        const user = await usersCollection.findOne({
-            _id: new ObjectId(userId),
-        });
-
-        if (!user || user.role !== "seller") {
-            return res.status(403).json({
-                success: false,
-                message: "Seller access required.",
-            });
-        }
 
         const {
             page = 1,
@@ -692,28 +605,10 @@ router.get("/my-orders", authMiddleware, async (req, res) => {
 });
 
 // Get the logged-in seller's profile
-router.get("/profile", authMiddleware, async (req, res) => {
+router.get("/profile", verifySeller, async (req, res) => {
     try {
-        const { usersCollection } = getCollections();
-        const userId = String(req.user.id);
-
-        if (!ObjectId.isValid(userId)) {
-            return res.status(400).json({
-                success: false,
-                message: "Invalid user ID.",
-            });
-        }
-
-        const user = await usersCollection.findOne({
-            _id: new ObjectId(userId),
-        });
-
-        if (!user || user.role !== "seller") {
-            return res.status(403).json({
-                success: false,
-                message: "Seller access required.",
-            });
-        }
+        // The verified session's database user (set by verifySeller)
+        const user = req.dbUser;
 
         return res.status(200).json({
             success: true,
@@ -739,28 +634,10 @@ router.get("/profile", authMiddleware, async (req, res) => {
 
 
 // Update the logged-in seller's profile
-router.patch("/profile", authMiddleware, async (req, res) => {
+router.patch("/profile", verifySeller, async (req, res) => {
     try {
         const { usersCollection } = getCollections();
         const userId = String(req.user.id);
-
-        if (!ObjectId.isValid(userId)) {
-            return res.status(400).json({
-                success: false,
-                message: "Invalid user ID.",
-            });
-        }
-
-        const user = await usersCollection.findOne({
-            _id: new ObjectId(userId),
-        });
-
-        if (!user || user.role !== "seller") {
-            return res.status(403).json({
-                success: false,
-                message: "Seller access required.",
-            });
-        }
 
         const {
             name,
@@ -873,7 +750,7 @@ router.patch("/profile", authMiddleware, async (req, res) => {
 
 
 // Get the logged-in user's seller application
-router.get("/my-application", authMiddleware, async (req, res) => {
+router.get("/my-application", verifyToken, async (req, res) => {
     try {
         const { usersCollection } = getCollections();
         const userId = String(req.user.id);
@@ -910,18 +787,11 @@ router.get("/my-application", authMiddleware, async (req, res) => {
     }
 });
 
-// Submit a seller application
-router.post("/apply", authMiddleware, async (req, res) => {
+// Submit a seller application (buyers only)
+router.post("/apply", verifyBuyer, async (req, res) => {
     try {
         const { usersCollection } = getCollections();
         const userId = String(req.user.id);
-
-        if (!ObjectId.isValid(userId)) {
-            return res.status(400).json({
-                success: false,
-                message: "Invalid user ID.",
-            });
-        }
 
         const storeName = req.body.storeName?.trim();
         const storeDescription = req.body.storeDescription?.trim();
@@ -952,23 +822,8 @@ router.post("/apply", authMiddleware, async (req, res) => {
 
         const userObjectId = new ObjectId(userId);
 
-        const user = await usersCollection.findOne({
-            _id: userObjectId,
-        });
-
-        if (!user) {
-            return res.status(404).json({
-                success: false,
-                message: "User not found.",
-            });
-        }
-
-        if (user.role !== "buyer") {
-            return res.status(403).json({
-                success: false,
-                message: "Only Buyers can apply to become Sellers.",
-            });
-        }
+        // The verified buyer (set by verifyBuyer)
+        const user = req.dbUser;
 
         if (user.sellerApplication?.status === "pending") {
             return res.status(409).json({

@@ -1,48 +1,12 @@
 import express from "express";
 import { ObjectId } from "mongodb";
 import { getCollections } from "../collections.js";
-import authMiddleware from "../middleware/authMiddleware.js";
+import { verifyAdmin } from "../middleware/authMiddleware.js";
 
 const router = express.Router();
 
-// Verify that the logged-in user is an admin
-const verifyAdmin = async (req, res, next) => {
-    try {
-        const { usersCollection } = getCollections();
-        const userId = String(req.user.id);
-
-        if (!ObjectId.isValid(userId)) {
-            return res.status(401).json({
-                success: false,
-                message: "Invalid user session.",
-            });
-        }
-
-        const admin = await usersCollection.findOne(
-            { _id: new ObjectId(userId) },
-            { projection: { role: 1 } }
-        );
-
-        if (!admin || admin.role !== "admin") {
-            return res.status(403).json({
-                success: false,
-                message: "Admin access required.",
-            });
-        }
-
-        next();
-    } catch (error) {
-        console.error("Admin verification error:", error);
-
-        return res.status(500).json({
-            success: false,
-            message: "Admin verification failed.",
-        });
-    }
-};
-
 // All routes below require authentication and admin permission
-router.use(authMiddleware, verifyAdmin);
+router.use(verifyAdmin);
 
 /* -------------------------------------------------------------------------- */
 /*                            ADMIN DASHBOARD                                 */

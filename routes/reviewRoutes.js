@@ -1,12 +1,12 @@
 import express from "express";
 import { ObjectId } from "mongodb";
 import { getCollections } from "../collections.js";
-import authMiddleware from "../middleware/authMiddleware.js";
+import { verifyToken, verifySeller } from "../middleware/authMiddleware.js";
 
 const router = express.Router();
 
 // Submit a review for a purchased product
-router.post("/product/:productId", authMiddleware, async (req, res) => {
+router.post("/product/:productId", verifyToken, async (req, res) => {
     try {
         const {
             productsCollection,
@@ -132,7 +132,7 @@ router.post("/product/:productId", authMiddleware, async (req, res) => {
 
 
 // Edit your own review
-router.patch("/:reviewId", authMiddleware, async (req, res) => {
+router.patch("/:reviewId", verifyToken, async (req, res) => {
     try {
         const { reviewsCollection } = getCollections();
 
@@ -217,7 +217,7 @@ router.patch("/:reviewId", authMiddleware, async (req, res) => {
 
 
 // Delete your own review
-router.delete("/:reviewId", authMiddleware, async (req, res) => {
+router.delete("/:reviewId", verifyToken, async (req, res) => {
     try {
         const { reviewsCollection } = getCollections();
 
@@ -261,7 +261,7 @@ router.delete("/:reviewId", authMiddleware, async (req, res) => {
 
 
 // Get reviews submitted by the logged-in buyer
-router.get("/my-reviews", authMiddleware, async (req, res) => {
+router.get("/my-reviews", verifyToken, async (req, res) => {
     try {
         const { reviewsCollection } = getCollections();
         const buyerId = String(req.user.id);
@@ -288,26 +288,11 @@ router.get("/my-reviews", authMiddleware, async (req, res) => {
 });
 
 // Get reviews for the logged-in seller's products
-router.get("/seller-reviews", authMiddleware, async (req, res) => {
+router.get("/seller-reviews", verifySeller, async (req, res) => {
     try {
-        const {
-            usersCollection,
-            reviewsCollection,
-        } = getCollections();
+        const { reviewsCollection } = getCollections();
 
         const sellerId = String(req.user.id);
-
-        // Verify seller role from the database
-        const seller = await usersCollection.findOne({
-            email: req.user.email,
-        });
-
-        if (!seller || seller.role !== "seller") {
-            return res.status(403).json({
-                success: false,
-                message: "Only sellers can access their product reviews.",
-            });
-        }
 
         const reviews = await reviewsCollection.aggregate([
             {

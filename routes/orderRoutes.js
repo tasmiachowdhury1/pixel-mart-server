@@ -2,7 +2,7 @@ import express from "express";
 import { ObjectId } from "mongodb";
 import Stripe from "stripe";
 import { getCollections } from "../collections.js";
-import authMiddleware from "../middleware/authMiddleware.js";
+import { verifyToken } from "../middleware/authMiddleware.js";
 
 const router = express.Router();
 
@@ -23,7 +23,7 @@ router.get("/", (req, res) => {
 });
 
 // Get logged-in buyer's paid orders and dashboard statistics
-router.get("/my-orders", authMiddleware, async (req, res) => {
+router.get("/my-orders", verifyToken, async (req, res) => {
     try {
         const { ordersCollection } = getCollections();
         const buyerId = String(req.user.id);
@@ -108,7 +108,7 @@ router.get("/my-orders", authMiddleware, async (req, res) => {
 });
 
 // Create Stripe Checkout Session
-router.post("/checkout-session", authMiddleware, async (req, res) => {
+router.post("/checkout-session", verifyToken, async (req, res) => {
     let orderId;
 
     try {
@@ -299,7 +299,7 @@ router.post("/checkout-session", authMiddleware, async (req, res) => {
 });
 
 // Verify Stripe Payment
-router.get("/verify-payment", authMiddleware, async (req, res) => {
+router.get("/verify-payment", verifyToken, async (req, res) => {
     try {
         const stripe = getStripe();
 

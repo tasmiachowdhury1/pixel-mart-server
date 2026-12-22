@@ -1,4 +1,18 @@
-const authMiddleware = async (req, res, next) => {
+import { ObjectId } from "mongodb";
+import { getCollections } from "../collections.js";
+
+/**
+ * verifyToken
+ *
+ * Verifies the Better Auth session by forwarding the incoming cookie
+ * header to `${AUTH_BASE_URL}/api/auth/get-session`. The response from
+ * Better Auth is the only trusted source of identity for this backend.
+ *
+ * On success: sets req.user (the Better Auth session user) and calls next().
+ * On missing/invalid/expired session: responds 401 with a JSON message.
+ * On missing AUTH_BASE_URL config: responds 500 with a JSON message.
+ */
+const verifyToken = async (req, res, next) => {
     try {
         const cookie = req.headers.cookie;
 
@@ -12,7 +26,12 @@ const authMiddleware = async (req, res, next) => {
         const authUrl = process.env.AUTH_BASE_URL;
 
         if (!authUrl) {
-            throw new Error("AUTH_BASE_URL is missing.");
+            console.error("AUTH_BASE_URL is missing.");
+
+            return res.status(500).json({
+                success: false,
+                message: "Authentication verification failed.",
+            });
         }
 
         const response = await fetch(
@@ -56,4 +75,73 @@ const authMiddleware = async (req, res, next) => {
     }
 };
 
-export default authMiddleware;
+/**
+ * verifyRole(role)
+ *
+ * Builds a role middleware on top of verifyToken. The role is always read
+ * from the database user that owns the verified session — never from any
+ * client-provided body, query or header.
+ *
+ * On success: sets req.dbUser (the database user document) and calls next().
+ * On wrong/missing role: responds 403 with a JSON message.
+ */
+const verifyRole = (role) => {
+    return async (req, res, next) => {
+        // Chain through verifyToken first — role checks are meaningless
+        // without a verified Better Auth session.
+        verifyToken(req, res, async () => {
+            try {
+                const { usersCollection } = getCollections();
+                const userId = String(req.user.id);
+
+                if (!ObjectId.isValid(userId)) {
+                    return res.status(401).json({
+                        success: false,
+                        message: "Invalid user session.",
+                    });
+                }
+
+                const user = await usersCollection.findOne({
+                    _id: new ObjectId(userId),
+                });
+
+                if (!user || user.role !== role) {
+                    return res.status(403).json({
+                        success: false,
+                        message: `${role.charAt(0).toUpperCase()}${role.slice(1)} access required.`,
+                    });
+                }
+
+                // Handlers can reuse this document instead of re-fetching it.
+                req.dbUser = user;
+
+                next();
+            } catch (error) {
+                console.error(
+                    `${role} verification error:`,
+                    error
+                );
+
+                return res.status(500).json({
+                    success: false,
+                    message: "Role verification failed.",
+                });
+            }
+        });
+    };
+};
+
+// Reusable role middlewares
+const verifyAdmin = verifyRole("admin");
+const verifySeller = verifyRole("seller");
+const verifyBuyer = verifyRole("buyer");
+
+export {
+    verifyToken,
+    verifyAdmin,
+    verifySeller,
+    verifyBuyer,
+};
+
+// Backward-compatible default export so existing imports keep working.
+export default verifyToken;
