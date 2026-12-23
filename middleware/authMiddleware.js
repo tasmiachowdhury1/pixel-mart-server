@@ -8,7 +8,10 @@ import { getCollections } from "../collections.js";
  * header to `${AUTH_BASE_URL}/api/auth/get-session`. The response from
  * Better Auth is the only trusted source of identity for this backend.
  *
- * On success: sets req.user (the Better Auth session user) and calls next().
+ * On success: sets req.user (the Better Auth session user), loads the
+ * matching database user into req.dbUser (when it exists) and calls next().
+ * Blocked accounts (accountStatus: "blocked") are rejected with 403 so a
+ * blocked user cannot perform ANY authenticated action.
  * On missing/invalid/expired session: responds 401 with a JSON message.
  * On missing AUTH_BASE_URL config: responds 500 with a JSON message.
  */
@@ -64,6 +67,32 @@ const verifyToken = async (req, res, next) => {
         // Use the user returned by Better Auth, not frontend data.
         req.user = sessionData.user;
 
+        // Load the database user once so role and account status always
+        // come from the database — never from client-provided data.
+        const { usersCollection } = getCollections();
+        const userId = String(sessionData.user.id);
+
+        if (ObjectId.isValid(userId)) {
+            const dbUser = await usersCollection.findOne({
+                _id: new ObjectId(userId),
+            });
+
+            if (dbUser) {
+                // Blocked accounts lose access to every authenticated
+                // action until an administrator unblocks them.
+                if (dbUser.accountStatus === "blocked") {
+                    return res.status(403).json({
+                        success: false,
+                        message:
+                            "Your account has been blocked by an administrator.",
+                    });
+                }
+
+                // Handlers can reuse this document instead of re-fetching.
+                req.dbUser = dbUser;
+            }
+        }
+
         next();
     } catch (error) {
         console.error("Authentication error:", error);
@@ -92,18 +121,25 @@ const verifyRole = (role) => {
         verifyToken(req, res, async () => {
             try {
                 const { usersCollection } = getCollections();
-                const userId = String(req.user.id);
 
-                if (!ObjectId.isValid(userId)) {
-                    return res.status(401).json({
-                        success: false,
-                        message: "Invalid user session.",
+                // verifyToken already loaded the database user (and
+                // rejected blocked accounts) — reuse it when available.
+                let user = req.dbUser;
+
+                if (!user) {
+                    const userId = String(req.user.id);
+
+                    if (!ObjectId.isValid(userId)) {
+                        return res.status(401).json({
+                            success: false,
+                            message: "Invalid user session.",
+                        });
+                    }
+
+                    user = await usersCollection.findOne({
+                        _id: new ObjectId(userId),
                     });
                 }
-
-                const user = await usersCollection.findOne({
-                    _id: new ObjectId(userId),
-                });
 
                 if (!user || user.role !== role) {
                     return res.status(403).json({

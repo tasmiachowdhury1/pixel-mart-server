@@ -145,6 +145,7 @@ router.get("/users", async (req, res) => {
                         email: 1,
                         image: 1,
                         role: 1,
+                        accountStatus: 1,
                         createdAt: 1,
                         emailVerified: 1,
                         sellerApplication: 1,
@@ -277,6 +278,139 @@ router.patch("/users/:userId/role", async (req, res) => {
         return res.status(500).json({
             success: false,
             message: "Failed to update user role.",
+        });
+    }
+});
+
+/* -------------------------------------------------------------------------- */
+/*                          ACCOUNT STATUS (BLOCK)                             */
+/* -------------------------------------------------------------------------- */
+
+// PATCH: Block a user — the account loses access to every authenticated
+// action (purchasing, selling, uploads, dashboard) until unblocked.
+router.patch("/users/:userId/block", async (req, res) => {
+    try {
+        const { usersCollection } = getCollections();
+        const { userId } = req.params;
+
+        const adminId = String(req.user.id);
+
+        if (!ObjectId.isValid(userId)) {
+            return res.status(400).json({
+                success: false,
+                message: "Invalid user ID.",
+            });
+        }
+
+        if (userId === adminId) {
+            return res.status(403).json({
+                success: false,
+                message: "You cannot block your own admin account.",
+            });
+        }
+
+        const targetUser = await usersCollection.findOne({
+            _id: new ObjectId(userId),
+        });
+
+        if (!targetUser) {
+            return res.status(404).json({
+                success: false,
+                message: "User not found.",
+            });
+        }
+
+        // Admin accounts are never blockable, which also protects the
+        // only active admin from being locked out of the platform.
+        if (targetUser.role === "admin") {
+            return res.status(403).json({
+                success: false,
+                message: "Admin accounts cannot be blocked.",
+            });
+        }
+
+        const result = await usersCollection.updateOne(
+            { _id: new ObjectId(userId) },
+            {
+                $set: {
+                    accountStatus: "blocked",
+                    updatedAt: new Date(),
+                },
+            }
+        );
+
+        if (result.matchedCount === 0) {
+            return res.status(404).json({
+                success: false,
+                message: "User not found.",
+            });
+        }
+
+        return res.status(200).json({
+            success: true,
+            message: "User blocked successfully.",
+        });
+    } catch (error) {
+        console.error("Block user error:", error);
+
+        return res.status(500).json({
+            success: false,
+            message: "Failed to block the user.",
+        });
+    }
+});
+
+// PATCH: Unblock a previously blocked user
+router.patch("/users/:userId/unblock", async (req, res) => {
+    try {
+        const { usersCollection } = getCollections();
+        const { userId } = req.params;
+
+        if (!ObjectId.isValid(userId)) {
+            return res.status(400).json({
+                success: false,
+                message: "Invalid user ID.",
+            });
+        }
+
+        const targetUser = await usersCollection.findOne({
+            _id: new ObjectId(userId),
+        });
+
+        if (!targetUser) {
+            return res.status(404).json({
+                success: false,
+                message: "User not found.",
+            });
+        }
+
+        const result = await usersCollection.updateOne(
+            { _id: new ObjectId(userId) },
+            {
+                $set: {
+                    accountStatus: "active",
+                    updatedAt: new Date(),
+                },
+            }
+        );
+
+        if (result.matchedCount === 0) {
+            return res.status(404).json({
+                success: false,
+                message: "User not found.",
+            });
+        }
+
+        return res.status(200).json({
+            success: true,
+            message: "User unblocked successfully.",
+        });
+    } catch (error) {
+        console.error("Unblock user error:", error);
+
+        return res.status(500).json({
+            success: false,
+            message: "Failed to unblock the user.",
         });
     }
 });
