@@ -16,7 +16,10 @@ fonts, code snippets and more) and buyers purchase them securely with Stripe.
 - **Reusable auth middleware** — `verifyToken`, `verifyAdmin`, `verifySeller`,
   `verifyBuyer` built on Better Auth session verification.
 - **AI product recommendations** — `POST /api/ai/recommend` powered by Google
-  Gemini (`gemini-2.0-flash`) over a compact MongoDB product catalog.
+  Gemini. The model is chosen through a rotation chain
+  (`gemini-3.8-flash` → `gemini-3.5-flash` → lite variants) so an exhausted
+  per-model free-tier quota or a retired model never breaks the feature, with a
+  local relevance-ranking fallback as the last resort.
 - **Explore API** — composable search, category/price/rating/fileType filters,
   sorting (price, newest, best-selling, rating) and pagination.
 - **Stripe Checkout** — checkout session creation, payment verification and a
@@ -24,8 +27,12 @@ fonts, code snippets and more) and buyers purchase them securely with Stripe.
 - **Reviews** — purchase-gated product reviews with seller/buyer dashboards.
 - **Seller dashboards** — overview stats, product management, orders and
   earnings (90% after 10% platform commission).
-- **Admin panel** — user role management, seller application approval/rejection
-  and product moderation.
+- **Admin panel** — user role management, account blocking/unblocking,
+  seller application approval/rejection, product moderation, order and payment
+  oversight, and review moderation.
+- **Account blocking** — blocked users get `403` from `verifyToken` on every
+  authenticated route, so they cannot buy, sell, upload or open their dashboard
+  until an admin unblocks them (admin accounts can never be blocked).
 - **MongoDB indexes** on hot query paths (products, orders, users, reviews),
   created idempotently at startup.
 
@@ -133,17 +140,25 @@ The server prints `PixelMart server is running on port 5000` and
 | GET    | `/api/sellers/profile`                       | Seller        | Your seller profile                            |
 | PATCH  | `/api/sellers/profile`                       | Seller        | Update your seller profile                     |
 | GET    | `/api/sellers/my-application`                | Auth          | Your seller application                        |
+| GET    | `/api/sellers/monthly-stats`                 | Seller        | 12-month sales/earnings series + summary       |
 | POST   | `/api/sellers/apply`                         | Buyer         | Apply to become a seller                       |
 | GET    | `/api/admin/overview`                        | Admin         | Platform statistics                            |
 | GET    | `/api/admin/order-status-summary`            | Admin         | Payment status counts                          |
 | GET    | `/api/admin/users`                           | Admin         | Users: search/role filter/pagination           |
 | PATCH  | `/api/admin/users/:userId/role`              | Admin         | Change a buyer/seller role                     |
+| PATCH  | `/api/admin/users/:userId/block`             | Admin         | Block a user (403 on all auth routes for them) |
+| PATCH  | `/api/admin/users/:userId/unblock`           | Admin         | Unblock a previously blocked user              |
 | GET    | `/api/admin/seller-applications`             | Admin         | Pending seller applications                    |
 | PATCH  | `/api/admin/seller-applications/:userId/approve` | Admin     | Approve a seller application                   |
 | PATCH  | `/api/admin/seller-applications/:userId/reject`  | Admin     | Reject a seller application                    |
 | GET    | `/api/admin/products`                        | Admin         | All products: search/status filter             |
 | PATCH  | `/api/admin/products/:productId/approve`     | Admin         | Approve a pending product                      |
 | PATCH  | `/api/admin/products/:productId/reject`      | Admin         | Reject a pending product                       |
+| GET    | `/api/admin/orders`                         | Admin         | All orders: search/status filter/pagination    |
+| GET    | `/api/admin/payments`                       | Admin         | All payments: search/status filter/pagination  |
+| GET    | `/api/admin/reviews`                        | Admin         | All reviews: search/rating filter/pagination   |
+| DELETE | `/api/admin/reviews/:reviewId`              | Admin         | Remove a review (reason required in body)      |
+| GET    | `/api/admin/stats/charts`                   | Admin         | Monthly sales/users + category distribution    |
 
 **Access legend** — *Public*: no auth; *Auth*: any valid session
 (`verifyToken`); *Seller* / *Buyer* / *Admin*: valid session **and** matching
@@ -165,6 +180,37 @@ All params compose via URL query string:
 
 Response: `{ success, products, total, page, totalPages, pageSize, pagination }`.
 Only products with `status: "approved"` are ever returned to the public.
+
+### AI recommendation request (`POST /api/ai/recommend`)
+
+```jsonc
+// Request
+{ "query": "show me UI kits between $10 and $30" }
+
+// Success — product intent (Gemini parsed the request)
+{
+  "success": true,
+  "responseType": "products",
+  "aiFallback": false,           // true when the local ranking fallback was used
+  "recommendations": [
+    { "name": "Dashboard UI Kit", "reason": "Matches your request through kits, ...", ... }
+  ]
+}
+
+// Success — marketplace help intent
+{
+  "success": true,
+  "responseType": "help",
+  "aiFallback": false,
+  "answer": "To create a PixelMart account, click Register in the navbar."
+}
+```
+
+Gemini is called through a model-rotation chain (`gemini-3.8-flash` →
+`gemini-3.5-flash` → lite variants) with a 10s timeout; when every model is
+unavailable the route degrades to a local keyword/price ranking
+(`aiFallback: true`) instead of failing. A missing `GEMINI_API_KEY`
+responds `503`.
 
 ---
 
@@ -188,17 +234,22 @@ authenticated request through the `verifyToken` middleware in
    `401 "Your session has expired. Please log in again."`. Any unexpected
    error → `500` with a JSON message. The API key / config values are never
    leaked in responses.
-4. **Attach identity.** On success the Better Auth session user is stored on
+4. **Enforce account status.** The owning user document is loaded from
+   MongoDB by the verified user id. If `accountStatus === "blocked"` the
+   request is rejected with `403 { "success": false, "message": "Your
+   account has been blocked by an administrator." }` — blocking therefore
+   applies to *every* authenticated route at once. The document is attached
+   as `req.dbUser` for handlers to reuse.
+5. **Attach identity.** On success the Better Auth session user is stored on
    `req.user` and `next()` is called, so route handlers only ever see the
    server-verified identity.
-5. **Role checks.** `verifyAdmin`, `verifySeller` and `verifyBuyer` are built
-   on `verifyToken`: after the session is verified they look up the owning
-   user document in MongoDB by the verified user id and check `user.role`.
+6. **Role checks.** `verifyAdmin`, `verifySeller` and `verifyBuyer` are built
+   on `verifyToken`: after the session is verified they reuse `req.dbUser`
+   (or look up the owning user document) and check `user.role`.
    The role is read from that database document — never from the client. A
    missing or mismatching role responds `403 { "success": false, "message":
-   "<Role> access required." }`; the document is also attached as `req.dbUser`
-   for handlers to reuse.
-6. **Ownership checks stay in the handlers.** Role middlewares only gate
+   "<Role> access required." }`.
+7. **Ownership checks stay in the handlers.** Role middlewares only gate
    *who* may call an endpoint; checks such as "a seller may only modify their
    own products/orders/reviews" remain as explicit queries inside the route
    handlers (e.g. `productsCollection.findOne({ _id, sellerId: userId })`).
