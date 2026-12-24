@@ -16,10 +16,29 @@ dotenv.config();
 
 const app = express();
 
-// CORS Configuration
+// CORS Configuration — CLIENT_URL may list several origins separated by
+// commas (e.g. the production frontend plus a preview deployment). Requests
+// without an Origin header (server-to-server, health checks) are allowed.
+const allowedOrigins = [
+    // Always allow local development alongside the configured origins.
+    "http://localhost:3000",
+    "http://127.0.0.1:3000",
+    ...(process.env.CLIENT_URL || "http://localhost:3000")
+        .split(",")
+        .map((origin) => origin.trim().replace(/\/+$/, ""))
+        .filter(Boolean),
+];
+
 app.use(
     cors({
-        origin: process.env.CLIENT_URL || "http://localhost:3000",
+        origin: (origin, callback) => {
+            if (!origin || allowedOrigins.includes(origin)) {
+                callback(null, true);
+                return;
+            }
+
+            callback(new Error(`CORS blocked for origin: ${origin}`));
+        },
         credentials: true,
     })
 );
@@ -43,6 +62,41 @@ app.use("/api/ai", aiRoutes);
 // Server Status
 app.get("/", (req, res) => {
     res.send("PixelMart Server is Running!");
+});
+
+// Unknown API routes answer with JSON — clients never have to parse an
+// HTML "Cannot GET ..." page for a missing endpoint.
+app.use("/api", (req, res) => {
+    res.status(404).json({
+        success: false,
+        message: "API endpoint not found.",
+    });
+});
+
+// Global error handler — malformed JSON bodies, CORS rejections and any
+// unexpected failure always return JSON instead of an HTML stack page.
+// eslint-disable-next-line no-unused-vars
+app.use((err, req, res, next) => {
+    if (err?.type === "entity.parse.failed") {
+        return res.status(400).json({
+            success: false,
+            message: "Invalid JSON body.",
+        });
+    }
+
+    if (typeof err?.message === "string" && err.message.startsWith("CORS")) {
+        return res.status(403).json({
+            success: false,
+            message: "CORS policy denied this request.",
+        });
+    }
+
+    console.error("Unhandled request error:", err);
+
+    return res.status(500).json({
+        success: false,
+        message: "Something went wrong on the server.",
+    });
 });
 
 const PORT = process.env.PORT || 5000;
