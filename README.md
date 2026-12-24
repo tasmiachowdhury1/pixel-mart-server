@@ -80,7 +80,13 @@ Copy `.env.example` to `.env` and fill in the values. **Never commit `.env`.**
 | Name                  | Purpose                                                                  |
 | --------------------- | ------------------------------------------------------------------------ |
 | `PORT`                | Port the Express server listens on (default `5000`)                      |
-| `CLIENT_URL`          | Allowed CORS origin (the Next.js frontend URL)                           |
+| `CLIENT_URL`          | Allowed CORS origin(s) — comma-separated list of frontend URLs           |
+
+Local development origins (`http://localhost:3000` and `http://127.0.0.1:3000`)
+are always allowed in addition to `CLIENT_URL`. Unknown `/api/*` paths answer
+with a JSON 404, and a global error handler returns JSON for malformed bodies,
+CORS rejections and unexpected failures — clients never receive an HTML error
+page.
 | `AUTH_BASE_URL`       | Base URL where Better Auth is hosted; used to verify sessions            |
 | `MONGODB_URI`         | MongoDB connection string                                                 |
 | `STRIPE_SECRET_KEY`   | Stripe secret key for Checkout sessions                                   |
