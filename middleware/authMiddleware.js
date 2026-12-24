@@ -1,5 +1,73 @@
 import { ObjectId } from "mongodb";
+import { getDB } from "../config.js";
 import { getCollections } from "../collections.js";
+
+/**
+ * Extracts the Better Auth session token from a raw Cookie header.
+ * Supports both standard (`better-auth.session_token`) and HTTPS-prefixed
+ * (`__Secure-better-auth.session_token`) cookie names.
+ */
+const extractSessionToken = (cookieHeader) => {
+    if (!cookieHeader) return null;
+
+    const cookies = cookieHeader.split(";");
+    for (const part of cookies) {
+        const eqIndex = part.indexOf("=");
+        if (eqIndex === -1) continue;
+
+        const name = part.slice(0, eqIndex).trim();
+        if (
+            name === "better-auth.session_token" ||
+            name === "__Secure-better-auth.session_token"
+        ) {
+            const rawValue = decodeURIComponent(part.slice(eqIndex + 1).trim());
+            // Better Auth signs cookies as `<token>.<signature>`; the DB stores `<token>`.
+            const dotIndex = rawValue.indexOf(".");
+            return dotIndex === -1 ? rawValue : rawValue.slice(0, dotIndex);
+        }
+    }
+
+    return null;
+};
+
+/**
+ * Verifies a Better Auth session directly against MongoDB `session` and `user`
+ * collections. Used as a fallback when `AUTH_BASE_URL` is unavailable or uses
+ * a different cookie security prefix (e.g. local HTTP vs production HTTPS).
+ */
+const verifySessionInDB = async (cookieHeader) => {
+    const token = extractSessionToken(cookieHeader);
+    if (!token) return null;
+
+    const db = getDB();
+    const session = await db.collection("session").findOne({ token });
+
+    if (!session || !session.expiresAt || new Date(session.expiresAt) <= new Date()) {
+        return null;
+    }
+
+    const { usersCollection } = getCollections();
+    const userId = session.userId;
+    const userQuery =
+        userId instanceof ObjectId
+            ? { _id: userId }
+            : ObjectId.isValid(String(userId))
+                ? { _id: new ObjectId(String(userId)) }
+                : { _id: String(userId) };
+
+    const dbUser = await usersCollection.findOne(userQuery);
+    if (!dbUser) return null;
+
+    return {
+        user: {
+            id: String(dbUser._id),
+            email: dbUser.email,
+            name: dbUser.name,
+            role: dbUser.role,
+        },
+        dbUser,
+    };
+};
 
 /**
  * verifyToken
@@ -27,45 +95,62 @@ const verifyToken = async (req, res, next) => {
         }
 
         const authUrl = process.env.AUTH_BASE_URL;
+        let sessionUser = null;
+        let preloadedDbUser = null;
 
-        if (!authUrl) {
-            console.error("AUTH_BASE_URL is missing.");
+        if (authUrl) {
+            try {
+                const response = await fetch(
+                    `${authUrl}/api/auth/get-session`,
+                    {
+                        method: "GET",
+                        headers: {
+                            cookie,
+                        },
+                        cache: "no-store",
+                    }
+                );
 
-            return res.status(500).json({
-                success: false,
-                message: "Authentication verification failed.",
-            });
-        }
-
-        const response = await fetch(
-            `${authUrl}/api/auth/get-session`,
-            {
-                method: "GET",
-                headers: {
-                    cookie,
-                },
-                cache: "no-store",
+                if (response.ok) {
+                    const sessionData = await response.json();
+                    if (sessionData?.user?.id) {
+                        sessionUser = sessionData.user;
+                    }
+                }
+            } catch {
+                // Fall back to direct MongoDB session verification below.
             }
-        );
-
-        if (!response.ok) {
-            return res.status(401).json({
-                success: false,
-                message: "Unable to verify your session.",
-            });
         }
 
-        const sessionData = await response.json();
+        if (!sessionUser) {
+            const dbSession = await verifySessionInDB(cookie);
+            if (dbSession) {
+                sessionUser = dbSession.user;
+                preloadedDbUser = dbSession.dbUser;
+            }
+        }
 
-        if (!sessionData?.user?.id) {
+        if (!sessionUser?.id) {
             return res.status(401).json({
                 success: false,
                 message: "Your session has expired. Please log in again.",
             });
         }
 
-        // Use the user returned by Better Auth, not frontend data.
-        req.user = sessionData.user;
+        // Use the verified session user, not frontend data.
+        req.user = sessionUser;
+
+        if (preloadedDbUser) {
+            if (preloadedDbUser.accountStatus === "blocked") {
+                return res.status(403).json({
+                    success: false,
+                    message:
+                        "Your account has been blocked by an administrator.",
+                });
+            }
+            req.dbUser = preloadedDbUser;
+            return next();
+        }
 
         // Load the database user once so role and account status always
         // come from the database — never from client-provided data.
