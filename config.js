@@ -20,6 +20,14 @@ const client = new MongoClient(uri, {
 
 let database;
 
+/**
+ * Message thrown by getDB() when a request arrives before (or after) a
+ * successful connection. Consumers match on this to tell "the database could
+ * not answer" apart from "the session was rejected" — see isInfrastructureError
+ * in middleware/authMiddleware.js.
+ */
+const DB_NOT_CONNECTED_MESSAGE = "Database is not connected yet";
+
 const connectDB = async () => {
     try {
         await client.connect();
@@ -39,7 +47,7 @@ const connectDB = async () => {
 
 const getDB = () => {
     if (!database) {
-        throw new Error("Database is not connected yet");
+        throw new Error(DB_NOT_CONNECTED_MESSAGE);
     }
 
     return database;
@@ -93,4 +101,4 @@ const ensureIndexes = async () => {
     }
 };
 
-export { connectDB, getDB, ensureIndexes };
+export { connectDB, getDB, ensureIndexes, DB_NOT_CONNECTED_MESSAGE };
